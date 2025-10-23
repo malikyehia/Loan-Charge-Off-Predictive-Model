@@ -1,0 +1,222 @@
+----CREATE Indexes on key columns for querying purposes
+ CREATE INDEX idx_addr_state ON master.dbo.lend(addr_state);
+ CREATE INDEX idx_loan_status ON master.dbo.lend(loan_status);
+ CREATE INDEX idx_purpose ON master.dbo.lend(purpose);
+
+
+----Check Count of charged off car loans in Midwest
+  SELECT COUNT(1)
+  FROM master.dbo.lend
+  WHERE loan_status = 'Charged Off' AND purpose = 'car'  
+  --425 results
+
+  SELECT COUNT(1)
+  FROM master.dbo.lend
+  WHERE loan_status = 'Charged Off' AND purpose = 'car'
+  AND addr_state IN ('MI', 'IL', 'OH', 'IN', 'WI', 'MN', 'IA', 'MO')
+ --53 results
+
+
+---Created Temp Table for charged off car loans in each state to determine which region might give us the most results
+  DROP TABLE IF EXISTS #ChargedOffByState
+  SELECT DISTINCT addr_state, count(1) as cnt
+      INTO #ChargedOffByState
+  FROM [master].[dbo].[lend]
+  WHERE purpose = 'car' AND loan_status = 'Charged Off'
+     GROUP BY addr_state
+  ORDER BY cnt desc
+
+SELECT * FROM #ChargedOffByState
+
+---Created Temp Table for car loans in each state to determine which region might give us the most results
+  DROP TABLE IF EXISTS #TotalCarByState
+  SELECT DISTINCT addr_state, count(1) as cnt
+      INTO #TotalCarByState
+  FROM [master].[dbo].[lend]
+  WHERE purpose = 'car' 
+  GROUP BY addr_state
+      ORDER BY cnt desc
+ 
+SELECT * FROM #TotalCarByState
+
+--Compared Charged off car loan counts to total count to determine which states were having issues getting car loans paid off
+ SELECT t.addr_state, c.cnt as [Charged Off Count], t.cnt as [Total], ROUND(CAST(c.cnt as float)/t.cnt * 100, 2) as [Percent of Vehicles Charged Off]
+ FROM #ChargedOffByState c 
+JOIN #TotalCarByState t 
+   ON c.addr_state = t.addr_state
+WHERE t.addr_state IN ('MI', 'IL', 'OH', 'IN', 'WI', 'MN', 'IA', 'MO')
+ORDER BY [Percent of Vehicles Charged Off] desc
+
+
+SELECT *
+FROM master.dbo.Lend 
+WHERE addr_state = 'ID' AND loan_status = 'Charged Off'
+
+--Looking for some alternative options for purpose filter
+SELECT distinct purpose
+ FROM master.dbo.lend
+
+SELECT Distinct purpose, count(1) 
+FROM master.dbo.lend
+WHERE loan_status = 'Charged Off'
+GROUP BY purpose
+
+
+--Taking  a look at records with more than ten open acocunts
+SELECT top 100 
+* from master.dbo.lend
+WHERE open_acc > 10
+--AND addr_state IN ('CA', 'WA', 'AZ', 'NV', 'OR', 'NM')-- 'IA', 'MO')
+
+---Checking to see if every state is represented in the dataset
+SELECT Distinct ADDR_State 
+from master.dbo.lend
+
+
+---Examining NULL Counts for different columns
+---Adjusted WHERE column for each column instead of continuously writing new queries, so that is why all column aren't listed
+SELECT COUNT(1)
+FROM master.dbo.lend
+WHERE verification_status_joint IS NULL
+--466285
+
+SELECT COUNT(1)
+FROM master.dbo.lend
+WHERE verification_status_joint IS NULL
+--466285
+
+SELECT COUNT(1)
+FROM master.dbo.lend
+WHERE total_rev_hi_lim IS NULL
+--70276
+
+SELECT COUNT(1)
+FROM master.dbo.lend
+WHERE total_cu_tl IS NULL
+--466285
+
+SELECT top 10 * FROM master.dbo.lend
+
+--Taking a look at the percentage that each loan_status holds of the total table count
+SELECT DISTINCT loan_status, COUNT(1) as COUNT, CAST (count(1) as float)/466285 * 100 AS PERCENTOfTable
+FROM master.dbo.lend
+GROUP BY loan_status
+
+-----First version of final output
+DROP TABLE IF Exists #CreditCardMidwest
+SELECT id
+,loan_amnt
+,CASE WHEN term = '36 months' THEN '36'
+WHEN term = '60 months' THEN '60'
+ELSE NULL
+END AS Term
+,int_rate
+,installment
+,CASE WHEN grade = 'B' THEN 1 ELSE 0 END AS grade_B,
+  CASE WHEN grade = 'C' THEN 1 ELSE 0 END AS grade_C,
+  CASE WHEN grade = 'D' THEN 1 ELSE 0 END AS grade_D,
+  CASE WHEN grade = 'E' THEN 1 ELSE 0 END AS grade_E,
+  CASE WHEN grade = 'F' THEN 1 ELSE 0 END AS grade_F
+,emp_length
+,home_ownership
+,annual_inc
+,loan_status
+,dti
+,inq_last_6mths
+,open_acc
+,revol_util
+,out_prncp
+,total_pymnt
+,total_pymnt_inv
+INTO #CreditCardMidwest
+FROM master.dbo.lend
+WHERE loan_status IN ('Charged Off', 'Current', 'Fully Paid')
+AND purpose = 'credit_card' AND addr_state IN ('MI', 'IL', 'OH', 'IN', 'WI', 'MN', 'IA', 'MO')
+
+
+
+---------OUTLIER ANALYSIS--------------------
+-- Each block checks outliers for one column
+;WITH loan_bounds AS (
+    SELECT
+        'loan_amnt' AS column_name,
+        id,
+        loan_amnt AS value,
+        PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY loan_amnt) OVER () AS q1,
+        PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY loan_amnt) OVER () AS q3
+    FROM #CreditCardMidwest
+),
+income_bounds AS (
+    SELECT
+        'int_rate' AS column_name,
+        id,
+        int_rate AS value,
+        PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY int_rate) OVER () AS q1,
+        PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY int_rate) OVER () AS q3
+    FROM #CreditCardMidwest
+),
+rate_bounds AS (
+    SELECT
+        'annual_inc' AS column_name,
+        id,
+        annual_inc AS value,
+        PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY annual_inc) OVER () AS q1,
+        PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY annual_inc) OVER () AS q3
+    FROM #CreditCardMidwest
+)
+-- Combine results and filter for outliers
+SELECT *
+FROM (
+    SELECT *, (q3 - q1) AS iqr
+    FROM loan_bounds
+    UNION ALL
+    SELECT *, (q3 - q1) AS iqr
+    FROM income_bounds
+    UNION ALL
+    SELECT *, (q3 - q1) AS iqr
+    FROM rate_bounds
+) AS all_bounds
+WHERE value < (q1 - 1.5 * iqr)
+   OR value > (q3 + 1.5 * iqr);
+
+
+
+
+
+----Updating final output for outliers
+DROP TABLE IF Exists #CreditCardMidwest
+SELECT id
+,loan_amnt
+,CASE WHEN term = '36 months' THEN CAST('36' as int)
+WHEN term = '60 months' THEN CAST('60' as int)
+ELSE NULL
+END AS Term
+,int_rate
+,installment
+,CASE WHEN grade = 'B' THEN 1 ELSE 0 END AS grade_B,
+  CASE WHEN grade = 'C' THEN 1 ELSE 0 END AS grade_C,
+  CASE WHEN grade = 'D' THEN 1 ELSE 0 END AS grade_D,
+  CASE WHEN grade = 'E' THEN 1 ELSE 0 END AS grade_E,
+  CASE WHEN grade = 'F' THEN 1 ELSE 0 END AS grade_F
+,emp_length
+,home_ownership
+,annual_inc
+,loan_status
+,dti
+,inq_last_6mths
+,open_acc
+,revol_util
+,out_prncp
+,total_pymnt
+,total_pymnt_inv
+INTO #CreditCardMidwest
+FROM master.dbo.lend
+WHERE loan_status IN ('Charged Off', 'Current', 'Fully Paid')
+AND purpose = 'credit_card' AND addr_state IN ('MI', 'IL', 'OH', 'IN', 'WI', 'MN', 'IA', 'MO')
+AND int_rate < 25.83 AND annual_inc < 205000
+
+
+
+
+
+
